@@ -1,13 +1,12 @@
 --[[
-    ollie's bench — stealth_core.lua (v12)
-    v10 + additions:
-      * SWALLOW_MOUSE_ICON (swallow game's MouseIconEnabled=false)
-      * SPOOF_MOUSE_MODE (static / dynamic)
-      * SPOOF_ZOOM toggle
-      * glowing cursor dot fallback (toggleable)
-      * logs to _G._ollieE_log (GUI) instead of print — VERBOSE controls console
-      * enable() / disable() / forceTerminate() / setConfig() / getConfig()
-      * resetCameraSubject() / reinstallTrap() / showCursor() / hideCursor()
+    ollie's bench — stealth_core.lua (v13)
+    v12 + fixes:
+      * direct metatable path with setreadonly flip (Madium has readonly mt)
+      * CAMERA cached outside hooks (workspace.CurrentCamera read inside
+        __index caused infinite recursion)
+      * key-first check in indexFn (perf + avoids __eq on irrelevant reads)
+      * hookmetamethod path disabled (upvalue snapshot bug on Madium)
+      * dirty-chain detection — flags if mt.__index is a Lua function
 ]]
 
 _G._ollieE_logbuffer = _G._ollieE_logbuffer or {}
@@ -35,7 +34,7 @@ local CONFIG = {
 
     USE_RENDER_STEPPED = false,
     ENFORCE_INTERVAL   = 0.25,
-    VERBOSE            = false,   -- false = GUI log only, true = also console
+    VERBOSE            = false,
 
     RELEASE_ZOOM_ON_UNLOCK = true,
     DEFAULT_MIN_ZOOM       = 0.5,
@@ -46,11 +45,10 @@ local CONFIG = {
     ENABLE_DEV_SHIFTLOCK = true,
     TRUE_SHIFTLOCK       = true,
 
-    -- v11 additions
-    SWALLOW_MOUSE_ICON   = true,           -- swallow MouseIconEnabled=false from game
-    SPOOF_MOUSE_MODE     = "static",       -- "static" | "dynamic"
-    SPOOF_ZOOM           = true,           -- report 0.5 when game reads zoom
-    CURSOR_DOT_FALLBACK  = false,          -- auto-spawn dot on enable (usually false)
+    SWALLOW_MOUSE_ICON   = true,
+    SPOOF_MOUSE_MODE     = "static",
+    SPOOF_ZOOM           = true,
+    CURSOR_DOT_FALLBACK  = false,
 }
 
 -- ============ SERVICES ============
@@ -106,18 +104,8 @@ local charConn        = nil
 local cursorDotGui    = nil
 local cursorDotConn   = nil
 
-local function ourSet(inst, key, value)
-    local prev = OUR_WRITE
-    OUR_WRITE = true
-    pcall(function() inst[key] = value end)
-    OUR_WRITE = prev
-end
-
--- ============ TRAP ============
-local nc = newcclosure or function(f) return f end
-
--- Cache CurrentCamera outside the hooks — reading workspace.CurrentCamera
--- inside an __index hook re-enters the hook → infinite recursion.
+-- CAMERA cached outside hooks: reading workspace.CurrentCamera inside __index
+-- recurses into our hook → infinite loop. Watcher updates this on change.
 local CAMERA = workspace.CurrentCamera
 local cameraWatcherConn = nil
 
@@ -130,10 +118,20 @@ local function installCameraWatcher()
     end)
 end
 
+local function ourSet(inst, key, value)
+    local prev = OUR_WRITE
+    OUR_WRITE = true
+    pcall(function() inst[key] = value end)
+    OUR_WRITE = prev
+end
+
+-- ============ TRAP ============
+local nc = newcclosure or function(f) return f end
+
 local function installTraps()
     if TRAP_ACTIVE then return true end
 
-    -- ---- direct metatable path (PREFERRED — works with setreadonly flip) ----
+    -- ---- DIRECT metatable path (works with setreadonly flip) ----
     local mt, kind
     if getrawmetatable then
         local ok, m = pcall(getrawmetatable, game)
@@ -157,6 +155,17 @@ local function installTraps()
             local oldIndex    = mt.__index
             local oldNewIndex = mt.__newindex
 
+            -- dirty-chain detection — if the current __index is a Lua closure,
+            -- it's likely a broken hook from a previous run. Rejoin clears it.
+            if debug and debug.info then
+                local okS, src = pcall(debug.info, oldIndex, "s")
+                if okS and src == "Lua" then
+                    flag("dirty_chain_detected", {
+                        note = "mt.__index is a Lua function — likely broken hook from previous run. Rejoin for clean install.",
+                    })
+                end
+            end
+
             trapMt          = mt
             trapOldIndex    = oldIndex
             trapOldNewIndex = oldNewIndex
@@ -169,33 +178,40 @@ local function installTraps()
                 pcall(setreadonly, mt, false)
             end
 
+            -- key-first check: matches on the string BEFORE comparing self
+            -- avoids an Instance __eq on every property read in the game
             local indexFn = function(self, key)
                 if STOPPED then return oldIndex(self, key) end
                 if CONFIG.SPOOF_READS and not OUR_WRITE then
-                    if self == LocalPlayer and key == "CameraMode" then
-                        return Enum.CameraMode.LockFirstPerson
-                    end
-                    if self == LocalPlayer and (key == "CameraMinZoomDistance"
-                        or key == "CameraMaxZoomDistance") then
-                        if CONFIG.SPOOF_ZOOM then return 0.5 end
-                        return oldIndex(self, key)
-                    end
-                    if self == CAMERA and key == "CameraType" then
-                        return Enum.CameraType.Custom
-                    end
-                    if self == UserInputService and key == "MouseBehavior" then
-                        if CONFIG.SPOOF_MOUSE_MODE == "static" then
-                            return Enum.MouseBehavior.LockCenter
-                        else
-                            if shiftlockOn then
+                    if key == "CameraMode" then
+                        if self == LocalPlayer then
+                            return Enum.CameraMode.LockFirstPerson
+                        end
+                    elseif key == "CameraMinZoomDistance" or key == "CameraMaxZoomDistance" then
+                        if self == LocalPlayer then
+                            if CONFIG.SPOOF_ZOOM then return 0.5 end
+                            return oldIndex(self, key)
+                        end
+                    elseif key == "CameraType" then
+                        if self == CAMERA then
+                            return Enum.CameraType.Custom
+                        end
+                    elseif key == "MouseBehavior" then
+                        if self == UserInputService then
+                            if CONFIG.SPOOF_MOUSE_MODE == "static" then
                                 return Enum.MouseBehavior.LockCenter
                             else
-                                return oldIndex(self, key)
+                                if shiftlockOn then
+                                    return Enum.MouseBehavior.LockCenter
+                                else
+                                    return oldIndex(self, key)
+                                end
                             end
                         end
-                    end
-                    if self == LocalPlayer and key == "DevEnableMouseLock" then
-                        return false
+                    elseif key == "DevEnableMouseLock" then
+                        if self == LocalPlayer then
+                            return false
+                        end
                     end
                 end
                 return oldIndex(self, key)
@@ -204,30 +220,32 @@ local function installTraps()
             local newIndexFn = function(self, key, value)
                 if STOPPED then return oldNewIndex(self, key, value) end
                 if not OUR_WRITE then
-                    if self == LocalPlayer and key == "CameraMode"
-                        and value == Enum.CameraMode.LockFirstPerson then
-                        flag("hostile_write", { prop = "CameraMode", value = tostring(value) })
-                        return
-                    end
-                    if self == LocalPlayer and key == "CameraMinZoomDistance"
+                    if key == "CameraMode" and value == Enum.CameraMode.LockFirstPerson then
+                        if self == LocalPlayer then
+                            flag("hostile_write", { prop = "CameraMode", value = tostring(value) })
+                            return
+                        end
+                    elseif key == "CameraMinZoomDistance"
                         and tonumber(value) and tonumber(value) < CONFIG.ZOOM_DISTANCE then
-                        flag("hostile_write", { prop = "CameraMinZoomDistance", value = tostring(value) })
-                        return
-                    end
-                    if self == CAMERA and key == "CameraType"
-                        and value == Enum.CameraType.Scriptable then
-                        flag("hostile_write", { prop = "CameraType", value = tostring(value) })
-                        return
-                    end
-                    if self == LocalPlayer and key == "DevEnableMouseLock"
-                        and value == false then
-                        flag("hostile_write", { prop = "DevEnableMouseLock", value = "false" })
-                        return
-                    end
-                    if self == UserInputService and key == "MouseIconEnabled"
-                        and value == false and CONFIG.SWALLOW_MOUSE_ICON then
-                        flag("hostile_write", { prop = "MouseIconEnabled", value = "false" })
-                        return
+                        if self == LocalPlayer then
+                            flag("hostile_write", { prop = "CameraMinZoomDistance", value = tostring(value) })
+                            return
+                        end
+                    elseif key == "CameraType" and value == Enum.CameraType.Scriptable then
+                        if self == CAMERA then
+                            flag("hostile_write", { prop = "CameraType", value = tostring(value) })
+                            return
+                        end
+                    elseif key == "DevEnableMouseLock" and value == false then
+                        if self == LocalPlayer then
+                            flag("hostile_write", { prop = "DevEnableMouseLock", value = "false" })
+                            return
+                        end
+                    elseif key == "MouseIconEnabled" and value == false and CONFIG.SWALLOW_MOUSE_ICON then
+                        if self == UserInputService then
+                            flag("hostile_write", { prop = "MouseIconEnabled", value = "false" })
+                            return
+                        end
                     end
                 end
                 return oldNewIndex(self, key, value)
@@ -251,10 +269,10 @@ local function installTraps()
         end
     end
 
-    -- ---- hookmetamethod (fallback — known broken on Madium, skipped) ----
+    -- hookmetamethod disabled — upvalue snapshot bug on Madium causes nil oldIndex
     if hookmetamethod then
         flag("trap_hookmetamethod_skipped", {
-            reason = "direct path failed; hookmetamethod has upvalue snapshot bug on this executor",
+            reason = "direct path failed and hookmetamethod has upvalue snapshot bug on this executor",
         })
         return false
     end
@@ -301,7 +319,7 @@ local function driveFacingToCamera()
     if not root or not hum then return end
     if hum.Sit or hum.SeatPart or hum.PlatformStand then return end
 
-    local cam = workspace.CurrentCamera
+    local cam = CAMERA
     if not cam then return end
 
     local look = cam.CFrame.LookVector
@@ -384,7 +402,7 @@ local function applyThirdPerson()
     ourSet(LocalPlayer, "CameraMode", Enum.CameraMode.Classic)
     ourSet(LocalPlayer, "CameraMinZoomDistance", CONFIG.ZOOM_DISTANCE)
     ourSet(LocalPlayer, "CameraMaxZoomDistance", math.max(CONFIG.ZOOM_DISTANCE, 400))
-    local cam = workspace.CurrentCamera
+    local cam = CAMERA
     if cam then
         ourSet(cam, "CameraType", Enum.CameraType.Custom)
     end
@@ -551,7 +569,7 @@ end
 
 -- ============ API ============
 local API = {
-    version = "v12",
+    version = "v13",
     flag = flag,
     log = function(msg) _G._ollieE_log(msg) end,
 
@@ -577,7 +595,6 @@ local API = {
     end,
 
     stop = function()
-        -- alias for disable, kept for re-exec guard compatibility
         if TERMINATED then return end
         CONFIG.FORCE_THIRD_PERSON = false
         CONFIG.UNLOCK_MOUSE = false
@@ -594,7 +611,7 @@ local API = {
 
     status = function()
         return {
-            version = "v12",
+            version = "v13",
             thirdPerson = CONFIG.FORCE_THIRD_PERSON,
             mouseUnlocked = CONFIG.UNLOCK_MOUSE,
             shiftlock = shiftlockOn,
@@ -659,7 +676,7 @@ local API = {
 
     resetCameraSubject = function()
         local hum = getHumanoid()
-        local cam = workspace.CurrentCamera
+        local cam = CAMERA
         if hum and cam then
             ourSet(cam, "CameraSubject", hum)
             flag("camera_subject_reset", {})
@@ -682,7 +699,7 @@ _G._ollieE_stealth = API
 bootEverything()
 flag("script_started", {
     place = tostring(game.PlaceId),
-    version = "v12",
+    version = "v13",
     trueShiftlock = tostring(CONFIG.TRUE_SHIFTLOCK),
     spoofReads = tostring(CONFIG.SPOOF_READS),
     swallowMouseIcon = tostring(CONFIG.SWALLOW_MOUSE_ICON),

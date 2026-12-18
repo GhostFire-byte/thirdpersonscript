@@ -6,7 +6,7 @@
 ]]
 
 local BASE = "https://raw.githubusercontent.com/GhostFire-byte/thirdpersonscript/main/script/"
-local EXPECTED = "v12"
+local EXPECTED = "v13"
 
 local function fetch(name)
     local ok, code = pcall(game.HttpGet, game, BASE .. name)
