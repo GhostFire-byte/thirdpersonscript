@@ -116,6 +116,20 @@ end
 -- ============ TRAP ============
 local nc = newcclosure or function(f) return f end
 
+-- Cache CurrentCamera outside the hooks — reading workspace.CurrentCamera
+-- inside an __index hook re-enters the hook → infinite recursion.
+local CAMERA = workspace.CurrentCamera
+local cameraWatcherConn = nil
+
+local function installCameraWatcher()
+    if cameraWatcherConn then return end
+    pcall(function()
+        cameraWatcherConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+            CAMERA = workspace.CurrentCamera
+        end)
+    end)
+end
+
 local function installTraps()
     if TRAP_ACTIVE then return true end
 
@@ -148,6 +162,9 @@ local function installTraps()
             trapOldNewIndex = oldNewIndex
             trapRestoreKind = "direct"
 
+            -- install camera watcher BEFORE hooks are active
+            installCameraWatcher()
+
             if currentlyReadonly and setreadonly then
                 pcall(setreadonly, mt, false)
             end
@@ -163,7 +180,7 @@ local function installTraps()
                         if CONFIG.SPOOF_ZOOM then return 0.5 end
                         return oldIndex(self, key)
                     end
-                    if self == workspace.CurrentCamera and key == "CameraType" then
+                    if self == CAMERA and key == "CameraType" then
                         return Enum.CameraType.Custom
                     end
                     if self == UserInputService and key == "MouseBehavior" then
@@ -197,7 +214,7 @@ local function installTraps()
                         flag("hostile_write", { prop = "CameraMinZoomDistance", value = tostring(value) })
                         return
                     end
-                    if self == workspace.CurrentCamera and key == "CameraType"
+                    if self == CAMERA and key == "CameraType"
                         and value == Enum.CameraType.Scriptable then
                         flag("hostile_write", { prop = "CameraType", value = tostring(value) })
                         return
