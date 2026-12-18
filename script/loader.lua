@@ -5,11 +5,31 @@
     Fatal compat → abort. Warnings → printed + logged, continue.
 ]]
 
-local BASE = "https://raw.githubusercontent.com/GhostFire-byte/thirdpersonscript/main/script"
+local BASE = "https://raw.githubusercontent.com/GhostFire-byte/thirdpersonscript/main/script/"
 local EXPECTED = "v12"
 
 local function fetch(name)
-    return game:HttpGet(BASE .. name)
+    local ok, code = pcall(game.HttpGet, game, BASE .. name)
+    if not ok then
+        error("[ollieE loader] HttpGet failed (" .. name .. "): " .. tostring(code))
+    end
+    if type(code) ~= "string" or #code == 0 then
+        error("[ollieE loader] empty fetch (" .. name .. ") — check URL: " .. BASE .. name)
+    end
+    return code
+end
+
+local function loadModule(name)
+    local code = fetch(name)
+    local fn, err = loadstring(code)
+    if not fn then
+        error("[ollieE loader] compile failed (" .. name .. "): " .. tostring(err))
+    end
+    local ok, result = pcall(fn)
+    if not ok then
+        error("[ollieE loader] runtime failed (" .. name .. "): " .. tostring(result))
+    end
+    return result
 end
 
 -- re-exec guard: stop previous instance before booting new one
@@ -18,9 +38,7 @@ if _G._ollieE_stealth and _G._ollieE_stealth.stop then
 end
 
 -- 1) COMPAT CHECK (forced) ---------------------------------------------
-local compatOk, compat = pcall(function()
-    return loadstring(fetch("compat.lua"), "=compat")()
-end)
+local compatOk, compat = pcall(loadModule, "compat.lua")
 
 if not compatOk then
     warn("[ollieE loader] compat check errored: " .. tostring(compat))
@@ -40,26 +58,20 @@ elseif type(compat) == "table" then
 end
 
 -- 2) ClickGUI ----------------------------------------------------------
-local cguiOk, cgui = pcall(function()
-    return loadstring(fetch("ClickGUI.lua"), "=ClickGUI")()
-end)
+local cguiOk, cgui = pcall(loadModule, "ClickGUI.lua")
 if not cguiOk or not cgui then
     error("[ollieE loader] ClickGUI load failed: " .. tostring(cgui))
 end
 _G._ClickGUI = cgui
 
 -- 3) stealth core ------------------------------------------------------
-local coreOk, coreErr = pcall(function()
-    loadstring(fetch("stealth_core.lua"), "=stealth_core")()
-end)
+local coreOk, coreErr = pcall(loadModule, "stealth_core.lua")
 if not coreOk then
     error("[ollieE loader] core load failed: " .. tostring(coreErr))
 end
 
 -- 4) GUI layer ---------------------------------------------------------
-local guiOk, guiErr = pcall(function()
-    loadstring(fetch("loader_gui.lua"), "=loader_gui")()
-end)
+local guiOk, guiErr = pcall(loadModule, "loader_gui.lua")
 if not guiOk then
     error("[ollieE loader] gui load failed: " .. tostring(guiErr))
 end
