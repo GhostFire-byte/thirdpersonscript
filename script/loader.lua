@@ -5,7 +5,7 @@
     Fatal compat → abort. Warnings → printed + logged, continue.
 ]]
 
-local BASE = "https://raw.githubusercontent.com/YOURNAME/YOURREPO/main/"
+local BASE = "https://raw.githubusercontent.com/GhostFire-byte/thirdpersonscript/main/script"
 local EXPECTED = "v12"
 
 local function fetch(name)
