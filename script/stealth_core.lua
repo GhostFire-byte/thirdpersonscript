@@ -119,7 +119,7 @@ local nc = newcclosure or function(f) return f end
 local function installTraps()
     if TRAP_ACTIVE then return true end
 
-    -- ---- direct metatable path (PREFERRED — no hookmetamethod recursion) ----
+    -- ---- direct metatable path (PREFERRED — works with setreadonly flip) ----
     local mt, kind
     if getrawmetatable then
         local ok, m = pcall(getrawmetatable, game)
@@ -131,101 +131,26 @@ local function installTraps()
     end
 
     if mt then
-        trapKind = kind
-        local oldIndex    = mt.__index
-        local oldNewIndex = mt.__newindex
-
-        -- sanity: if the metatable's current __index is our own function
-        -- (from a prior broken install), bail out rather than recurse
-        if type(oldIndex) ~= "function" and type(oldIndex) ~= "userdata" then
-            flag("trap_warn", { note = "unexpected __index type: " .. type(oldIndex) })
+        local currentlyReadonly = false
+        if isreadonly then
+            local ok, ro = pcall(isreadonly, mt)
+            if ok then currentlyReadonly = ro end
         end
+        local canFlip = (not currentlyReadonly) or setreadonly
 
-        trapMt          = mt
-        trapOldIndex    = oldIndex
-        trapOldNewIndex = oldNewIndex
-        trapRestoreKind = "direct"
+        if canFlip then
+            trapKind = kind
+            local oldIndex    = mt.__index
+            local oldNewIndex = mt.__newindex
 
-        if setreadonly then pcall(setreadonly, mt, false) end
+            trapMt          = mt
+            trapOldIndex    = oldIndex
+            trapOldNewIndex = oldNewIndex
+            trapRestoreKind = "direct"
 
-        local indexFn = function(self, key)
-            if STOPPED then return oldIndex(self, key) end
-            if CONFIG.SPOOF_READS and not OUR_WRITE then
-                if self == LocalPlayer and key == "CameraMode" then
-                    return Enum.CameraMode.LockFirstPerson
-                end
-                if self == LocalPlayer and (key == "CameraMinZoomDistance"
-                    or key == "CameraMaxZoomDistance") then
-                    if CONFIG.SPOOF_ZOOM then return 0.5 end
-                    return oldIndex(self, key)
-                end
-                if self == workspace.CurrentCamera and key == "CameraType" then
-                    return Enum.CameraType.Custom
-                end
-                if self == UserInputService and key == "MouseBehavior" then
-                    if CONFIG.SPOOF_MOUSE_MODE == "static" then
-                        return Enum.MouseBehavior.LockCenter
-                    else
-                        if shiftlockOn then
-                            return Enum.MouseBehavior.LockCenter
-                        else
-                            return oldIndex(self, key)
-                        end
-                    end
-                end
-                if self == LocalPlayer and key == "DevEnableMouseLock" then
-                    return false
-                end
+            if currentlyReadonly and setreadonly then
+                pcall(setreadonly, mt, false)
             end
-            return oldIndex(self, key)
-        end
-
-        local newIndexFn = function(self, key, value)
-            if STOPPED then return oldNewIndex(self, key, value) end
-            if not OUR_WRITE then
-                if self == LocalPlayer and key == "CameraMode"
-                    and value == Enum.CameraMode.LockFirstPerson then
-                    flag("hostile_write", { prop = "CameraMode", value = tostring(value) })
-                    return
-                end
-                if self == LocalPlayer and key == "CameraMinZoomDistance"
-                    and tonumber(value) and tonumber(value) < CONFIG.ZOOM_DISTANCE then
-                    flag("hostile_write", { prop = "CameraMinZoomDistance", value = tostring(value) })
-                    return
-                end
-                if self == workspace.CurrentCamera and key == "CameraType"
-                    and value == Enum.CameraType.Scriptable then
-                    flag("hostile_write", { prop = "CameraType", value = tostring(value) })
-                    return
-                end
-                if self == LocalPlayer and key == "DevEnableMouseLock"
-                    and value == false then
-                    flag("hostile_write", { prop = "DevEnableMouseLock", value = "false" })
-                    return
-                end
-                if self == UserInputService and key == "MouseIconEnabled"
-                    and value == false and CONFIG.SWALLOW_MOUSE_ICON then
-                    flag("hostile_write", { prop = "MouseIconEnabled", value = "false" })
-                    return
-                end
-            end
-            return oldNewIndex(self, key, value)
-        end
-
-        mt.__index    = nc(indexFn)
-        mt.__newindex = nc(newIndexFn)
-
-        if setreadonly then pcall(setreadonly, mt, true) end
-
-        TRAP_ACTIVE = true
-        flag("trap_installed", { via = kind, spoof = tostring(CONFIG.SPOOF_READS), nc = tostring(newcclosure ~= nil) })
-        return true
-    end
-
-    -- ---- hookmetamethod path (fallback — only if no direct metatable access) ----
-    if hookmetamethod then
-        local ok = pcall(function()
-            local oldIndex, oldNewIndex
 
             local indexFn = function(self, key)
                 if STOPPED then return oldIndex(self, key) end
@@ -291,30 +216,33 @@ local function installTraps()
                 return oldNewIndex(self, key, value)
             end
 
-            local ret1 = hookmetamethod(game, "__index", indexFn)
-            -- guard: if hookmetamethod returned our own fn, that's the recursion bug
-            if ret1 == indexFn or ret1 == nil then
-                error("hookmetamethod __index returned self/nil — broken")
-            end
-            oldIndex = ret1
+            mt.__index    = nc(indexFn)
+            mt.__newindex = nc(newIndexFn)
 
-            local ret2 = hookmetamethod(game, "__newindex", newIndexFn)
-            if ret2 == newIndexFn or ret2 == nil then
-                error("hookmetamethod __newindex returned self/nil — broken")
+            if currentlyReadonly and setreadonly then
+                pcall(setreadonly, mt, true)
             end
-            oldNewIndex = ret2
 
-            trapKind = "hookmetamethod"
-            trapRestoreKind = "hook"
-        end)
-        if ok then
             TRAP_ACTIVE = true
-            flag("trap_installed", { via = trapKind, spoof = tostring(CONFIG.SPOOF_READS) })
+            flag("trap_installed", {
+                via = kind,
+                spoof = tostring(CONFIG.SPOOF_READS),
+                nc = tostring(newcclosure ~= nil),
+                flipped_readonly = tostring(currentlyReadonly),
+            })
             return true
         end
     end
 
-    flag("trap_unavailable", { note = "no metatable API", spoof = "false" })
+    -- ---- hookmetamethod (fallback — known broken on Madium, skipped) ----
+    if hookmetamethod then
+        flag("trap_hookmetamethod_skipped", {
+            reason = "direct path failed; hookmetamethod has upvalue snapshot bug on this executor",
+        })
+        return false
+    end
+
+    flag("trap_unavailable", { note = "no working metatable API on this executor", spoof = "false" })
     return false
 end
 
