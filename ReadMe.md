@@ -35,17 +35,13 @@ repo/
 
 
 
-Edit `loader.lua` line 1 to point at your repo:
+
 
 
 
 ```lua
 
-local BASE = "https://raw.githubusercontent.com/YOURNAME/YOURREPO/main/"
-
-
-
-loadstring(game:HttpGet("https://raw.githubusercontent.com/YOURNAME/YOURREPO/main/loader.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/GhostFire-byte/thirdpersonscript/refs/heads/main/script/loader.lua"))()
 
 
 
