@@ -1,12 +1,7 @@
 --[[
     ollie's bench — stealth_core.lua (v13)
-    v12 + fixes:
-      * direct metatable path with setreadonly flip (Madium has readonly mt)
-      * CAMERA cached outside hooks (workspace.CurrentCamera read inside
-        __index caused infinite recursion)
-      * key-first check in indexFn (perf + avoids __eq on irrelevant reads)
-      * hookmetamethod path disabled (upvalue snapshot bug on Madium)
-      * dirty-chain detection — flags if mt.__index is a Lua function
+    Direct metatable path + setreadonly flip + CAMERA cache + key-first checks
+    + hookmetamethod disabled + dirty-chain detection + guiOpen mouse-free guard
 ]]
 
 _G._ollieE_logbuffer = _G._ollieE_logbuffer or {}
@@ -40,7 +35,7 @@ local CONFIG = {
     DEFAULT_MIN_ZOOM       = 0.5,
     DEFAULT_MAX_ZOOM       = 400,
 
-    SHIFTLOCK_KEY        = Enum.KeyCode.LeftControl,
+    SHIFTLOCK_KEY        = Enum.KeyCode.Unknown,  -- keybind lives in GUI
     SHIFTLOCK_OFFSET     = Vector3.new(1.5, 0.5, 0),
     ENABLE_DEV_SHIFTLOCK = true,
     TRUE_SHIFTLOCK       = true,
@@ -104,8 +99,6 @@ local charConn        = nil
 local cursorDotGui    = nil
 local cursorDotConn   = nil
 
--- CAMERA cached outside hooks: reading workspace.CurrentCamera inside __index
--- recurses into our hook → infinite loop. Watcher updates this on change.
 local CAMERA = workspace.CurrentCamera
 local cameraWatcherConn = nil
 
@@ -131,7 +124,6 @@ local nc = newcclosure or function(f) return f end
 local function installTraps()
     if TRAP_ACTIVE then return true end
 
-    -- ---- DIRECT metatable path (works with setreadonly flip) ----
     local mt, kind
     if getrawmetatable then
         local ok, m = pcall(getrawmetatable, game)
@@ -155,8 +147,6 @@ local function installTraps()
             local oldIndex    = mt.__index
             local oldNewIndex = mt.__newindex
 
-            -- dirty-chain detection — if the current __index is a Lua closure,
-            -- it's likely a broken hook from a previous run. Rejoin clears it.
             if debug and debug.info then
                 local okS, src = pcall(debug.info, oldIndex, "s")
                 if okS and src == "Lua" then
@@ -171,15 +161,12 @@ local function installTraps()
             trapOldNewIndex = oldNewIndex
             trapRestoreKind = "direct"
 
-            -- install camera watcher BEFORE hooks are active
             installCameraWatcher()
 
             if currentlyReadonly and setreadonly then
                 pcall(setreadonly, mt, false)
             end
 
-            -- key-first check: matches on the string BEFORE comparing self
-            -- avoids an Instance __eq on every property read in the game
             local indexFn = function(self, key)
                 if STOPPED then return oldIndex(self, key) end
                 if CONFIG.SPOOF_READS and not OUR_WRITE then
@@ -269,7 +256,6 @@ local function installTraps()
         end
     end
 
-    -- hookmetamethod disabled — upvalue snapshot bug on Madium causes nil oldIndex
     if hookmetamethod then
         flag("trap_hookmetamethod_skipped", {
             reason = "direct path failed and hookmetamethod has upvalue snapshot bug on this executor",
@@ -346,6 +332,10 @@ local function stopFacingConn()
 end
 
 local function applyShiftlockState()
+    if _G._ollieE_guiOpen then
+        ourSet(UserInputService, "MouseBehavior", Enum.MouseBehavior.Default)
+        return
+    end
     local hum = getHumanoid()
 
     if shiftlockOn then
@@ -409,6 +399,11 @@ local function applyThirdPerson()
 end
 
 local function applyUnlockedMouse()
+    if _G._ollieE_guiOpen then
+        ourSet(UserInputService, "MouseBehavior", Enum.MouseBehavior.Default)
+        ourSet(UserInputService, "MouseIconEnabled", true)
+        return
+    end
     if shiftlockOn then
         ourSet(UserInputService, "MouseBehavior", Enum.MouseBehavior.LockCenter)
         return
@@ -620,6 +615,7 @@ local API = {
             spoofMouseMode = CONFIG.SPOOF_MOUSE_MODE,
             spoofZoom = CONFIG.SPOOF_ZOOM,
             swallowMouseIcon = CONFIG.SWALLOW_MOUSE_ICON,
+            guiOpen = _G._ollieE_guiOpen,
             stopped = STOPPED,
             terminated = TERMINATED,
             trapActive = TRAP_ACTIVE,
@@ -651,6 +647,8 @@ local API = {
             end
         elseif key == "CURSOR_DOT_FALLBACK" then
             if value then ensureCursorDot() else destroyCursorDot() end
+        elseif key == "FORCE_THIRD_PERSON" then
+            enforce()
         end
     end,
 

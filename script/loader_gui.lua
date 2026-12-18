@@ -1,7 +1,8 @@
 --[[
     ollie's bench — loader_gui.lua
-    Builds the ClickGUI panel. Wires buttons/toggles to _G._ollieE_stealth API.
+    ClickGUI panel builder. Wires buttons/toggles/keybinds to _G._ollieE_stealth.
     Defines _G._ollieE_log_sink for the log tab.
+    Sets _G._ollieE_guiOpen so the core frees the mouse while the panel is visible.
 ]]
 
 local ClickGUI = _G._ClickGUI
@@ -21,10 +22,33 @@ local Window = ClickGUI:CreateWindow("ollieE bench", {
     ToggleKey = Enum.KeyCode.K,
 })
 
--- Force the ClickGUI ScreenGui above all other GUIs (game + other scripts)
+-- force window above all other GUIs
 pcall(function()
     Window.ScreenGui.DisplayOrder = 9999
-    Window.ScreenGui.IgnoreGuiInset = false  -- keep topbar offset so drag feels right
+    if gethui then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            Window.ScreenGui.Parent = hui
+        end
+    end
+end)
+
+-- ============ GUI OPEN MOUSE HANDLING ============
+-- When the panel is visible, free the mouse so buttons are clickable.
+-- The core's enforce() reads _G._ollieE_guiOpen and skips LockCenter
+-- while the panel is open, so shiftlock won't re-lock the cursor.
+_G._ollieE_guiOpen = Window.Main.Visible
+
+pcall(function()
+    Window.Main:GetPropertyChangedSignal("Visible"):Connect(function()
+        _G._ollieE_guiOpen = Window.Main.Visible
+        if Window.Main.Visible then
+            pcall(function()
+                game:GetService("UserInputService").MouseBehavior = Enum.MouseBehavior.Default
+                game:GetService("UserInputService").MouseIconEnabled = true
+            end)
+        end
+    end)
 end)
 
 -- ============ MAIN TAB ============
@@ -48,6 +72,15 @@ MainTab:AddToggle("Force Show Cursor", API.getConfig("CURSOR_DOT_FALLBACK"), fun
     else
         API.hideCursor()
     end
+end)
+
+MainTab:AddKeybind("Toggle Third Person (P)", Enum.KeyCode.P, function()
+    local cur = API.getConfig("FORCE_THIRD_PERSON")
+    API.setConfig("FORCE_THIRD_PERSON", not cur)
+end)
+
+MainTab:AddKeybind("Toggle Shiftlock", Enum.KeyCode.LeftControl, function()
+    API.toggleShiftlock()
 end)
 
 -- ============ ADVANCED TAB ============
@@ -132,7 +165,6 @@ end
 
 _G._ollieE_log_sink = addLogEntry
 
--- dump buffer that accrued before sink existed
 for _, line in ipairs(_G._ollieE_logbuffer or {}) do
     addLogEntry(line)
 end
