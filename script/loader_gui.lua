@@ -21,6 +21,12 @@ local Window = ClickGUI:CreateWindow("ollieE bench", {
     ToggleKey = Enum.KeyCode.K,
 })
 
+-- Force the ClickGUI ScreenGui above all other GUIs (game + other scripts)
+pcall(function()
+    Window.ScreenGui.DisplayOrder = 9999
+    Window.ScreenGui.IgnoreGuiInset = false  -- keep topbar offset so drag feels right
+end)
+
 -- ============ MAIN TAB ============
 local MainTab = Window:AddTab("Main")
 
